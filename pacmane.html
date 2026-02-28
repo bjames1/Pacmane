@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Mini Pac-Man (HTML)</title>
+  <style>
+    :root { color-scheme: dark; }
+    html, body { height: 100%; margin: 0; background:#000; overflow:hidden; touch-action:none; }
+    #wrap { height:100%; display:grid; place-items:center; gap:10px; padding:12px; box-sizing:border-box; }
+    canvas { width:min(92vw,520px); height:auto; image-rendering:pixelated; background:#000; border-radius:12px; }
+    #hud {
+      width:min(92vw,520px);
+      display:flex; justify-content:space-between; align-items:center;
+      font: 14px/1.2 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      color:#fff; opacity:.92;
+    }
+    #hud button{
+      background:#121212; color:#fff; border:1px solid #2a2a2a;
+      padding:8px 10px; border-radius:10px; font:inherit;
+    }
+    #pad{
+      width:min(92vw,520px);
+      display:grid; grid-template-columns:1fr 1fr 1fr;
+      gap:10px; user-select:none; -webkit-user-select:none;
+    }
+    .btn{
+      background:#121212; border:1px solid #2a2a2a; color:#fff;
+      padding:14px 0; border-radius:14px; font:16px system-ui;
+      text-align:center; opacity:.97;
+    }
+    .btn:active{ transform:scale(.98); }
+    #hint{ width:min(92vw,520px); color:#fff; opacity:.65; font:12px system-ui; text-align:center; }
+  </style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud">
+    <div>Score: <span id="score">0</span> · Lives: <span id="lives">3</span></div>
+    <button id="pauseBtn" type="button">Pause</button>
+  </div>
+
+  <canvas id="c" width="224" height="288"></canvas>
+
+  <div id="pad" aria-label="controls">
+    <div></div><div class="btn" data-dir="up">▲</div><div></div>
+    <div class="btn" data-dir="left">◀</div><div class="btn" data-dir="none">●</div><div class="btn" data-dir="right">▶</div>
+    <div></div><div class="btn" data-dir="down">▼</div><div></div>
+  </div>
+  <div id="hint">Swipe or use the D-pad. Keyboard: WASD/Arrows. P=Pause, R=Restart.</div>
+</div>
+
+<script>
+(() => {
+  // ===== Mini Pac-like: maze + pellets + simple ghosts (mobile-friendly) =====
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha:false });
+  const scoreEl = document.getElementById('score');
+  const livesEl = document.getElementById('lives');
+  const pauseBtn = document.getElementById('pauseBtn');
+
+  const TILE = 16, COLS = 14, ROWS = 18;
+  canvas.width = COLS * TILE;
+  canvas.height = ROWS * TILE;
+
+  // 0 empty, 1 wall, 2 pellet
+  const MAP_STR = [
+    "11111111111111",
+    "12222222222221",
+    "12111121111121",
+    "12222222222221",
+    "12121111112121",
+    "12221222221221",
+    "11121211121211",
+    "12222212222221",
+    "12111112211121",
+    "12222222222221",
+    "12121111112121",
+    "12221222221221",
+    "12121211121221",
+    "12222212222221",
+    "12111121111121",
+    "12222222222221",
+    "12222222222221",
+    "11111111111111"
+  ];
+  const grid0 = MAP_STR.map(r => r.split('').map(n => +n));
+  let grid = grid0.map(r => r.slice());
+
+  const DIR = {
+    none:{x:0,y:0},
+    up:{x:0,y:-1},
+    down:{x:0,y:1},
+    left:{x:-1,y:0},
+    right:{x:1,y:0},
+  };
+
+  const state = {
+    score: 0,
+    lives: 3,
+    pellets: 0,
+    paused: false,
+    over: false,
+  };
+
+  function resetPellets() {
+    grid = grid0.map(r => r.slice());
+    state.pellets = 0;
+    for (let y=0;y<ROWS;y++) for (let x=0;x<COLS;x++) if (grid[y][x] === 2) state.pellets++;
+  }
+
+  const pac = {
+    x: TILE*1.5,
+    y: TILE*1.5,
+    r: TILE*0.42,
+    speed: 2.0,
+    dir: DIR.right,
+    wish: DIR.right,
+    mouth: 0
+  };
+
+  function makeGhost(x,y,color){
+    return { x,y, r: TILE*0.42, speed: 1.6, dir: DIR.left, color, mode:"chase", t:0 };
+  }
+  const ghosts = [
+    makeGhost(TILE*12.5, TILE*1.5,  "#ff4d4d"),
+    makeGhost(TILE*12.5, TILE*16.5, "#4dd2ff"),
+  ];
+
+  function resetPositions(){
+    pac.x=TILE*1.5; pac.y=TILE*1.5; pac.dir=DIR.right; pac.wish=DIR.right;
+    ghosts[0].x=TILE*12.5; ghosts[0].y=TILE*1.5; ghosts[0].dir=DIR.left;
+    ghosts[1].x=TILE*12.5; ghosts[1].y=TILE*16.5; ghosts[1].dir=DIR.left;
+  }
+
+  function isWallTile(tx,ty){
+    if (tx<0||tx>=COLS||ty<0||ty>=ROWS) return true;
+    return grid[ty][tx] === 1;
+  }
+
+  function canMove(ent, d){
+    const nx = ent.x + d.x*ent.speed;
+    const ny = ent.y + d.y*ent.speed;
+    const r = ent.r;
+    const left=nx-r, right=nx+r, top=ny-r, bot=ny+r;
+    const pts = [[left,top],[right,top],[left,bot],[right,bot]];
+    for (const [px,py] of pts){
+      const tx = Math.floor(px / TILE);
+      const ty = Math.floor(py / TILE);
+      if (isWallTile(tx,ty)) return false;
+    }
+    return true;
+  }
+
+  function centerSnap(ent){
+    const tx = Math.floor(ent.x / TILE);
+    const ty = Math.floor(ent.y / TILE);
+    const cx = tx*TILE + TILE/2;
+    const cy = ty*TILE + TILE/2;
+    if (Math.abs(ent.x - cx) < 2) ent.x = cx;
+    if (Math.abs(ent.y - cy) < 2) ent.y = cy;
+  }
+
+  function setWish(name){
+    if (DIR[name]) pac.wish = DIR[name];
+  }
+
+  // ----- Input: D-pad
+  document.getElementById('pad').addEventListener('pointerdown', (e) => {
+    const b = e.target.closest('.btn');
+    if (!b) return;
+    const d = b.dataset.dir;
+    if (d && d !== "none") setWish(d);
+  }, { passive:true });
+
+  // ----- Input: keyboard
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k==="arrowup"||k==="w") setWish("up");
+    else if (k==="arrowdown"||k==="s") setWish("down");
+    else if (k==="arrowleft"||k==="a") setWish("left");
+    else if (k==="arrowright"||k==="d") setWish("right");
+    else if (k==="p") togglePause();
+    else if (k==="r") restart();
+  });
+
+  // ----- Input: swipe on canvas
+  let t0=null;
+  canvas.addEventListener('pointerdown', (e)=>{ t0={x:e.clientX,y:e.clientY}; }, { passive:true });
+  canvas.addEventListener('pointerup', (e)=>{
+    if(!t0) return;
+    const dx=e.clientX-t0.x, dy=e.clientY-t0.y;
+    const adx=Math.abs(dx), ady=Math.abs(dy);
+    if (Math.max(adx,ady) > 18){
+      if (adx>ady) setWish(dx>0?"right":"left");
+      else setWish(dy>0?"down":"up");
+    }
+    t0=null;
+  }, { passive:true });
+
+  function togglePause(){
+    if (state.over) return;
+    state.paused = !state.paused;
+    pauseBtn.textContent = state.paused ? "Resume" : "Pause";
+  }
+  pauseBtn.addEventListener('click', togglePause);
+
+  function restart(){
+    state.score=0; state.lives=3; state.over=false; state.paused=false;
+    pauseBtn.textContent="Pause";
+    resetPellets();
+    resetPositions();
+    scoreEl.textContent=String(state.score);
+    livesEl.textContent=String(state.lives);
+  }
+
+  // ----- Game logic
+  function updatePac(){
+    centerSnap(pac);
+
+    if (pac.wish !== pac.dir && (pac.wish.x||pac.wish.y)){
+      if (canMove(pac, pac.wish)) pac.dir = pac.wish;
+    }
+
+    if (canMove(pac, pac.dir)){
+      pac.x += pac.dir.x * pac.speed;
+      pac.y += pac.dir.y * pac.speed;
+    }
+
+    const tx = Math.floor(pac.x / TILE);
+    const ty = Math.floor(pac.y / TILE);
+    if (grid[ty]?.[tx] === 2){
+      grid[ty][tx] = 0;
+      state.score += 10;
+      state.pellets--;
+      scoreEl.textContent=String(state.score);
+      if (state.pellets <= 0){
+        state.over = true;
+        state.paused = true;
+        pauseBtn.textContent="Paused";
+      }
+    }
+    pac.mouth += 0.18;
+  }
+
+  function ghostOptions(g){
+    const opts=[];
+    const dirs=[DIR.up,DIR.down,DIR.left,DIR.right];
+    for (const d of dirs){
+      if (d.x === -g.dir.x && d.y === -g.dir.y) continue;
+      if (canMove(g,d)) opts.push(d);
+    }
+    if (opts.length===0){
+      const rev={x:-g.dir.x,y:-g.dir.y};
+      if (canMove(g,rev)) opts.push(rev);
+    }
+    return opts;
+  }
+
+  function pickGhostDir(g){
+    g.t--;
+    if (g.t<=0){
+      g.mode = (Math.random()<0.30) ? "wander" : "chase";
+      g.t = 40 + (Math.random()*80)|0;
+    }
+    const opts = ghostOptions(g);
+    if (!opts.length) return;
+
+    if (g.mode==="wander"){
+      g.dir = opts[(Math.random()*opts.length)|0];
+      return;
+    }
+    // chase: greedy Manhattan distance
+    let best=opts[0], bestS=Infinity;
+    for (const d of opts){
+      const nx=g.x + d.x*TILE;
+      const ny=g.y + d.y*TILE;
+      const s=Math.abs(nx-pac.x)+Math.abs(ny-pac.y);
+      if (s<bestS){ bestS=s; best=d; }
+    }
+    g.dir = best;
+  }
+
+  function updateGhost(g){
+    centerSnap(g);
+    const cx = g.x % TILE, cy = g.y % TILE;
+    const nearCenter = (Math.abs(cx - TILE/2)<2) && (Math.abs(cy - TILE/2)<2);
+    if (nearCenter) pickGhostDir(g);
+
+    if (canMove(g,g.dir)){
+      g.x += g.dir.x * g.speed;
+      g.y += g.dir.y * g.speed;
+    } else {
+      pickGhostDir(g);
+    }
+  }
+
+  function collide(a,b){
+    const dx=a.x-b.x, dy=a.y-b.y;
+    const rr=(a.r+b.r)*0.85;
+    return dx*dx + dy*dy < rr*rr;
+  }
+
+  function checkHits(){
+    for (const g of ghosts){
+      if (collide(pac,g)){
+        state.lives--;
+        livesEl.textContent=String(state.lives);
+        if (state.lives<=0){
+          state.over=true;
+          state.paused=true;
+          pauseBtn.textContent="Paused";
+        }
+        resetPositions();
+        break;
+      }
+    }
+  }
+
+  // ----- Render
+  function draw(){
+    ctx.fillStyle="#000";
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+
+    // maze + pellets
+    for (let y=0;y<ROWS;y++){
+      for (let x=0;x<COLS;x++){
+        const v=grid[y][x];
+        const px=x*TILE, py=y*TILE;
+        if (v===1){
+          ctx.fillStyle="#1122aa";
+          ctx.fillRect(px,py,TILE,TILE);
+        } else if (v===2){
+          ctx.fillStyle="#ffdca8";
+          ctx.beginPath();
+          ctx.arc(px+TILE/2, py+TILE/2, 2.2, 0, Math.PI*2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // pac
+    const mouth = (Math.sin(pac.mouth)*0.5+0.5)*0.55;
+    let base=0;
+    if (pac.dir===DIR.right) base=0;
+    else if (pac.dir===DIR.left) base=Math.PI;
+    else if (pac.dir===DIR.up) base=-Math.PI/2;
+    else if (pac.dir===DIR.down) base=Math.PI/2;
+
+    ctx.fillStyle="#ffeb3b";
+    ctx.beginPath();
+    ctx.moveTo(pac.x,pac.y);
+    ctx.arc(pac.x,pac.y,pac.r, base+mouth, base+(Math.PI*2-mouth));
+    ctx.closePath();
+    ctx.fill();
+
+    // ghosts
+    for (const g of ghosts){
+      ctx.fillStyle=g.color;
+      ctx.beginPath();
+      ctx.arc(g.x,g.y,g.r,Math.PI,0,false);
+      ctx.lineTo(g.x+g.r,g.y+g.r);
+      ctx.lineTo(g.x-g.r,g.y+g.r);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle="#fff";
+      ctx.beginPath();
+      ctx.arc(g.x-4,g.y-2,2.3,0,Math.PI*2);
+      ctx.arc(g.x+4,g.y-2,2.3,0,Math.PI*2);
+      ctx.fill();
+
+      ctx.fillStyle="#000";
+      ctx.beginPath();
+      ctx.arc(g.x-4,g.y-2,1.1,0,Math.PI*2);
+      ctx.arc(g.x+4,g.y-2,1.1,0,Math.PI*2);
+      ctx.fill();
+    }
+
+    if (state.over){
+      ctx.fillStyle="rgba(0,0,0,0.65)";
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.fillStyle="#fff";
+      ctx.textAlign="center";
+      ctx.font="bold 18px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+      ctx.fillText(state.lives<=0 ? "Game Over" : "You Win!", canvas.width/2, canvas.height/2 - 10);
+      ctx.font="14px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+      ctx.fillText("Press R to restart", canvas.width/2, canvas.height/2 + 16);
+      ctx.textAlign="start";
+    }
+  }
+
+  // ----- Loop
+  let last=performance.now();
+  function loop(now){
+    const dt = now-last; last=now;
+    if (!state.paused){
+      const steps = Math.max(1, Math.min(3, (dt/16)|0));
+      for (let i=0;i<steps;i++){
+        updatePac();
+        for (const g of ghosts) updateGhost(g);
+        checkHits();
+      }
+    }
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!state.over) state.paused = document.hidden;
+    pauseBtn.textContent = state.paused ? "Resume" : "Pause";
+  });
+
+  // Start
+  resetPellets();
+  resetPositions();
+  scoreEl.textContent=String(state.score);
+  livesEl.textContent=String(state.lives);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
